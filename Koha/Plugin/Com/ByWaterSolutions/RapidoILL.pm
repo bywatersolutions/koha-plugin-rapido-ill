@@ -24,6 +24,7 @@ use base qw(Koha::Plugins::Base);
 use DDP;
 use Encode;
 use List::MoreUtils qw(any);
+use Module::Load    ();
 use Module::Metadata;
 use Mojo::JSON qw(decode_json encode_json);
 use Try::Tiny;
@@ -58,26 +59,27 @@ BEGIN {
     $path =~ s!\.pm$!/lib!;
     unshift @INC, $path;
 
-    require Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillAgencyToPatron;
-    require Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillCircAction;
-    require Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillTaskQueue;
-    require Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillServerStatusLog;
-    require Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillSyncLog;
+    # The additional schema classes, by moniker
+    my %classes = map { $_ => "Koha::Schema::Result::$_" } qw(
+        KohaPluginComBywatersolutionsRapidoillAgencyToPatron
+        KohaPluginComBywatersolutionsRapidoillCircAction
+        KohaPluginComBywatersolutionsRapidoillTaskQueue
+        KohaPluginComBywatersolutionsRapidoillServerStatusLog
+        KohaPluginComBywatersolutionsRapidoillSyncLog
+    );
 
-    # register the additional schema classes
-    Koha::Schema->register_class( KohaPluginComBywatersolutionsRapidoillAgencyToPatron =>
-            'Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillAgencyToPatron' );
-    Koha::Schema->register_class( KohaPluginComBywatersolutionsRapidoillCircAction =>
-            'Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillCircAction' );
-    Koha::Schema->register_class( KohaPluginComBywatersolutionsRapidoillTaskQueue =>
-            'Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillTaskQueue' );
-    Koha::Schema->register_class( KohaPluginComBywatersolutionsRapidoillServerStatusLog =>
-            'Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillServerStatusLog' );
-    Koha::Schema->register_class( KohaPluginComBywatersolutionsRapidoillSyncLog =>
-            'Koha::Schema::Result::KohaPluginComBywatersolutionsRapidoillSyncLog' );
-
-    # force a refresh of the database handle so that it includes the new classes
-    Koha::Database->schema( { new => 1 } );
+    # Register them for the schemas created from now on, and in the schema in
+    # use. The schema in use is not replaced (with Koha::Database->schema({ new
+    # => 1 })), as the plugin can be compiled again while it is in use (e.g.
+    # when Koha installs or upgrades plugins): the transaction in progress, if
+    # any, would be lost, and its locks would block the new connection.
+    my $schema = Koha::Database->schema;
+    for my $moniker ( sort keys %classes ) {
+        Module::Load::load( $classes{$moniker} );
+        Koha::Schema->register_class( $moniker => $classes{$moniker} );
+        $schema->register_source( $moniker => Koha::Schema->source($moniker) )
+            unless grep { $_ eq $moniker } $schema->sources;
+    }
 }
 
 our $VERSION = "3.3.0";

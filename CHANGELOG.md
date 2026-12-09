@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- [#233] Loading the plugin (e.g. when the REST API starts, or when Koha installs or upgrades plugins) no longer replaces Koha's database connection, which lost the transaction in progress and made the new connection wait on its locks (lock wait timeouts, e.g. in Koha's plugin tests), and broke other plugins' tests just by having this plugin installed; the plugin's tables are registered in the connection in use instead
+
 ## [3.2.0] - 2026-11-20
 
 ### Added
