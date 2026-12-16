@@ -187,7 +187,12 @@ sub item_received {
     Koha::Database->new->schema->txn_do(
         sub {
             if ( !$self->{plugin}->get_checkout($req) ) {
-                my $item   = Koha::Items->find( { barcode => $action->itemId } );
+
+                # itemId is the Koha itemnumber, not the barcode
+                my $item = $action->item;
+                RapidoILL::Exception::UnknownItemId->throw( item_id => $action->itemId )
+                    unless $item;
+
                 my $patron = Koha::Patrons->find( $req->borrowernumber );
 
                 my $checkout = $self->{plugin}->add_issue( { patron => $patron, barcode => $item->barcode } );

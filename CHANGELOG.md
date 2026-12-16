@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `sync_requests.pl` failed a whole pod with "encountered object '...', but neither allow_blessed..." when one request raised an exception object (e.g. a broken foreign key): the error was put in the sync log as an object, which couldn't be saved as JSON. The error is now stored as text, and foreign key errors include the column and value
+- Creating a lending request for an agency mapped to a patron that no longer exists failed with an `illrequests_bnfk` foreign key error. It now fails that request with an error naming the agency, pod and missing `patron_id`. Run `manage_agencies.pl --sync` to recreate the patron
+- Creating a lending request for an agency with no patron mapping died with `Can't locate object method "throw" via package "RapidoILL::Exceptions"` instead of reporting the missing mapping
+- `ITEM_RECEIVED` on a lending request with no checkout died with `Can't call method "barcode" on an undefined value`: the item was looked up by barcode using Rapido's `itemId`, which is the Koha itemnumber
+
 ## [3.3.1] - 2026-12-09
 
 ### Fixed

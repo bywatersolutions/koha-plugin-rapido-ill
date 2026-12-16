@@ -248,7 +248,7 @@ subtest 'item_shipped method (lender-generated - no-op without dueDateTime)' => 
 };
 
 subtest 'item_received method with database operations and real CircAction' => sub {
-    plan tests => 3;
+    plan tests => 6;
 
     $schema->storage->txn_begin;
 
@@ -274,7 +274,8 @@ subtest 'item_received method with database operations and real CircAction' => s
         }
     );
 
-    # Create real CircAction object
+    # Create real CircAction object. Rapido's itemId is the Koha itemnumber
+    # (what we sent when the item was contributed), not the barcode.
     my $circ_action = $builder->build_object(
         {
             class => 'RapidoILL::CircActions',
@@ -285,18 +286,20 @@ subtest 'item_received method with database operations and real CircAction' => s
                 circId        => 'TEST_CIRC_RECEIVED',
                 borrowerCode  => 'TEST_BORROWER',
                 callNumber    => 'TEST_CALL',
-                itemId        => 'TEST_BARCODE_123',
+                itemId        => $item->itemnumber,
                 itemBarcode   => 'TEST_BARCODE_123'
             }
         }
     );
 
     # Mock plugin with required methods
+    my $add_issue_params;
     my $mock_plugin = Test::MockObject->new();
     $mock_plugin->mock(
         'add_issue',
         sub {
             my ( $self, $params ) = @_;
+            $add_issue_params = $params;
 
             # Return a mock checkout object
             my $mock_checkout = Test::MockObject->new();
@@ -325,11 +328,18 @@ subtest 'item_received method with database operations and real CircAction' => s
     }
     'item_received processes successfully with real CircAction';
 
+    is( $add_issue_params->{barcode}, 'TEST_BARCODE_123', 'Item looked up by itemnumber is checked out by barcode' );
+    is(
+        $add_issue_params->{patron}->borrowernumber, $patron->borrowernumber,
+        'Item is checked out to the request patron'
+    );
+
     # Verify status was updated
     $ill_request->discard_changes;
     is( $ill_request->status, 'O_ITEM_RECEIVED_DESTINATION', 'ILL request status updated correctly' );
 
     # Test error handling with missing item
+    my $missing_itemnumber  = $item->itemnumber;
     my $missing_item_action = $builder->build_object(
         {
             class => 'RapidoILL::CircActions',
@@ -340,16 +350,19 @@ subtest 'item_received method with database operations and real CircAction' => s
                 circId        => 'TEST_CIRC_MISSING',
                 borrowerCode  => 'TEST_BORROWER',
                 callNumber    => 'TEST_CALL',
-                itemId        => 'NONEXISTENT_BARCODE',
-                itemBarcode   => 'NONEXISTENT_BARCODE'
+                itemId        => $missing_itemnumber,
+                itemBarcode   => 'TEST_BARCODE_123'
             }
         }
     );
+    $item->delete;
 
     throws_ok {
         $handler->item_received($missing_item_action)
     }
-    qr//, 'item_received handles missing item appropriately';
+    'RapidoILL::Exception::UnknownItemId', 'item_received throws UnknownItemId for a missing item';
+
+    is( $@->item_id, $missing_itemnumber, 'Exception carries the missing itemId' );
 
     $schema->storage->txn_rollback;
 };

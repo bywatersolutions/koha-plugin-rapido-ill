@@ -17,12 +17,13 @@
 
 use Modern::Perl;
 
-use Test::More tests => 4;
+use Test::More tests => 5;
 use Test::NoWarnings;
 use Test::MockModule;
 use Test::Exception;
 
 use Koha::Database;
+use Koha::Exceptions::Object;
 use t::lib::TestBuilder;
 use t::lib::Mocks::Rapido;
 
@@ -101,6 +102,65 @@ subtest 'sync_circ_requests - return structure validation' => sub {
     ok( exists $results->{skipped},   'Has skipped field' );
     ok( exists $results->{errors},    'Has errors field' );
     ok( exists $results->{messages},  'Has messages field' );
+};
+
+subtest 'sync_circ_requests - exception objects are stored as text in the sync log' => sub {
+    plan tests => 7;
+
+    $schema->storage->txn_begin;
+
+    my $client_mock = Test::MockModule->new('RapidoILL::Client');
+    $client_mock->mock(
+        'circulation_requests',
+        sub {
+            return [
+                {
+                    circId        => 'CIRC_FK_ERROR',
+                    circStatus    => 'ACTIVE',
+                    lastCircState => 'PATRON_HOLD',
+                    lastUpdated   => 1742713250,
+                    itemId        => 1,
+                    patronId      => 'PATRON_FK',
+                }
+            ];
+        }
+    );
+
+    my $plugin_mock = Test::MockModule->new('Koha::Plugin::Com::ByWaterSolutions::RapidoILL');
+    $plugin_mock->mock( 'is_exact_duplicate', sub { return 0; } );
+    $plugin_mock->mock( 'is_circ_action_new', sub { return 1; } );
+    $plugin_mock->mock(
+        'add_ill_request',
+        sub {
+            Koha::Exceptions::Object::FKConstraint->throw(
+                error     => 'Broken FK constraint',
+                broken_fk => 'borrowernumber',
+                value     => 12345,
+            );
+        }
+    );
+
+    my $results;
+    lives_ok {
+        $results = $plugin->sync_circ_requests( { pod => t::lib::Mocks::Rapido::POD } );
+    }
+    'sync_circ_requests does not die when a request throws an exception object';
+
+    is( $results->{errors}, 1, 'The failed request is counted as an error' );
+
+    my $message = $results->{messages}->[0];
+    is( $message->{type}, 'error', 'Message is of type error' );
+    ok( !ref( $message->{message} ), 'Error message is a plain string' );
+    like(
+        $message->{message}, qr/Broken FK constraint \(broken_fk=borrowernumber, value=12345\)/,
+        'Error message includes the FK column and value'
+    );
+
+    my $sync_log = $plugin->get_sync_logs->search( {}, { order_by => { -desc => 'id' } } )->next;
+    is( $sync_log->errors, 1, 'Sync log records the error' );
+    like( $sync_log->error_details, qr/broken_fk=borrowernumber/, 'Sync log error details are stored as JSON text' );
+
+    $schema->storage->txn_rollback;
 };
 
 $schema->storage->txn_rollback;

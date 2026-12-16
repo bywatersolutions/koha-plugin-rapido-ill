@@ -17,7 +17,7 @@
 
 use Modern::Perl;
 
-use Test::More tests => 6;
+use Test::More tests => 8;
 use Test::NoWarnings;
 use Test::Exception;
 use Test::MockObject;
@@ -294,6 +294,97 @@ subtest 'create_item_hold throws exception for unknown item' => sub {
         $plugin->create_item_hold($mock_action);
     }
     'RapidoILL::Exception::UnknownItemId', 'Throws exception for unknown item';
+
+    $schema->storage->txn_rollback;
+};
+
+subtest 'create_item_hold throws exception when the agency has no patron mapping' => sub {
+    plan tests => 2;
+
+    $schema->storage->txn_begin;
+
+    my $plugin = t::lib::Mocks::Rapido->new(
+        {
+            library  => $library1,
+            category => $category,
+            itemtype => $itemtype,
+        }
+    );
+
+    my $action = RapidoILL::CircAction->new(
+        {
+            pod              => t::lib::Mocks::Rapido::POD,
+            itemId           => $item->id,
+            patronAgencyCode => 'UNMAPPED_AGENCY',
+            circId           => 'CIRC_UNMAPPED',
+            lastCircState    => 'PATRON_HOLD',
+        }
+    );
+
+    throws_ok {
+        $plugin->create_item_hold($action);
+    }
+    'RapidoILL::Exception', 'Throws a RapidoILL::Exception for an unmapped agency';
+
+    like(
+        $@->message, qr/No patron_id for the request agency code \(UNMAPPED_AGENCY\)/,
+        'Exception names the agency code'
+    );
+
+    $schema->storage->txn_rollback;
+};
+
+subtest 'create_item_hold throws exception when the mapped patron does not exist' => sub {
+    plan tests => 3;
+
+    $schema->storage->txn_begin;
+
+    my $plugin = t::lib::Mocks::Rapido->new(
+        {
+            library  => $library1,
+            category => $category,
+            itemtype => $itemtype,
+        }
+    );
+
+    # agency_to_patron has no FK to borrowers, so a deleted patron leaves
+    # the mapping behind
+    my $deleted_patron = $builder->build_object( { class => 'Koha::Patrons' } );
+    my $deleted_id     = $deleted_patron->borrowernumber;
+    $schema->resultset('KohaPluginComBywatersolutionsRapidoillAgencyToPatron')->create(
+        {
+            patron_id   => $deleted_id,
+            agency_id   => 'ORPHAN_AGENCY',
+            pod         => t::lib::Mocks::Rapido::POD,
+            description => 'Orphaned agency mapping',
+        }
+    );
+    $deleted_patron->delete;
+
+    my $action = RapidoILL::CircAction->new(
+        {
+            pod              => t::lib::Mocks::Rapido::POD,
+            itemId           => $item->id,
+            patronAgencyCode => 'ORPHAN_AGENCY',
+            circId           => 'CIRC_ORPHAN',
+            lastCircState    => 'PATRON_HOLD',
+        }
+    );
+
+    my $requests_before = Koha::ILL::Requests->search->count;
+
+    throws_ok {
+        $plugin->create_item_hold($action);
+    }
+    'RapidoILL::Exception', 'Throws a RapidoILL::Exception instead of a FK error';
+
+    like(
+        $@->message,
+        qr/Agency code \(ORPHAN_AGENCY\) on pod \(\Q${\ t::lib::Mocks::Rapido::POD }\E\) is mapped to patron_id=$deleted_id, which does not exist/,
+        'Exception names the agency, pod and missing patron'
+    );
+
+    is( Koha::ILL::Requests->search->count, $requests_before, 'No ILL request was created' );
 
     $schema->storage->txn_rollback;
 };

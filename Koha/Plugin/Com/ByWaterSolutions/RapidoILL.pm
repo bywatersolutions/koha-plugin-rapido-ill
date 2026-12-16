@@ -25,6 +25,7 @@ use DDP;
 use Encode;
 use List::MoreUtils qw(any);
 use Module::Load    ();
+use Scalar::Util    qw(blessed);
 use Module::Metadata;
 use Mojo::JSON qw(decode_json encode_json);
 use Try::Tiny;
@@ -2759,6 +2760,19 @@ sub sync_circ_requests {
         } catch {
             my $error = $_;
 
+            # Exceptions are objects, but the messages get JSON-encoded into
+            # the sync log, so flatten them to strings (keeping FK details)
+            if ( blessed($error) ) {
+                my $str = $error->can('full_message') ? $error->full_message : "$error";
+                if ( $error->isa('Koha::Exceptions::Object::FKConstraint') ) {
+                    $str .= sprintf(
+                        " (broken_fk=%s%s)", $error->broken_fk // '',
+                        defined $error->value ? ", value=" . $error->value : ''
+                    );
+                }
+                $error = $str;
+            }
+
             # Check if this is a duplicate entry error
             if ( $error =~ /Duplicate entry.*for key|already exists/ ) {
                 my $msg = sprintf(
@@ -2924,13 +2938,22 @@ sub create_item_hold {
                 if ( !$patron_id ) {
 
                     # FIXME: Should we just try to sync?
-                    RapidoILL::Exceptions->throw(
+                    RapidoILL::Exception->throw(
                         sprintf(
                             "No patron_id for the request agency code (%s)",
                             $agency_id
                         )
                     );
                 }
+
+                # agency_to_patron has no FK to borrowers, so the mapped
+                # patron may have been deleted
+                RapidoILL::Exception->throw(
+                    sprintf(
+                        "Agency code (%s) on pod (%s) is mapped to patron_id=%s, which does not exist",
+                        $agency_id, $action->pod, $patron_id
+                    )
+                ) unless Koha::Patrons->find($patron_id);
 
                 # Create the request
                 my $req = Koha::ILL::Request->new(
