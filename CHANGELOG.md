@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.3.3] - 2026-12-24
 
 ### Fixed
 - [#236] Lent items lost their holding library when `sync_requests.pl` checked them out, which happens on `ITEM_RECEIVED` or `ITEM_IN_TRANSIT` for a lending request with no current checkout. Cronjobs have no session library, so the item's holding library and the checkout's library were set to `NULL`. The item's holding library is now kept, falling back to its home library. Items already affected are not repaired

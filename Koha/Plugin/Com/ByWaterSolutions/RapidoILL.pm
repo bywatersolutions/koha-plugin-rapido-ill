@@ -83,7 +83,7 @@ BEGIN {
     }
 }
 
-our $VERSION = "3.3.2";
+our $VERSION = "3.3.3";
 
 # Reports bundled in data/<key>.sql, installed into saved_sql on install/upgrade
 our $saved_reports = {
