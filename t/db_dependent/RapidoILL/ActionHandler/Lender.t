@@ -17,7 +17,7 @@
 
 use Modern::Perl;
 
-use Test::More tests => 11;
+use Test::More tests => 12;
 use Test::NoWarnings;
 use Test::MockModule;
 use Test::MockObject;
@@ -870,4 +870,91 @@ subtest 'item_shipped() preserves ILS-defined checkout due date (Rapido dueDateT
     is( $ill_request_no_checkout->due_date, undef, 'ILL request due_date not set (Rapido dueDateTime ignored)' );
 
     $schema->storage->txn_rollback;
+};
+
+subtest 'Checkouts made without a session library keep the item holding library' => sub {
+
+    plan tests => 3;
+
+    my $run = sub {
+        my ( $state, $holding_library_set ) = @_;
+
+        my $home     = $builder->build_object( { class => 'Koha::Libraries' } );
+        my $holding  = $builder->build_object( { class => 'Koha::Libraries' } );
+        my $category = $builder->build_object( { class => 'Koha::Patron::Categories' } );
+        my $itemtype = $builder->build_object( { class => 'Koha::ItemTypes' } );
+        my $patron   = $builder->build_object(
+            {
+                class => 'Koha::Patrons',
+                value => { branchcode => $home->branchcode, categorycode => $category->categorycode }
+            }
+        );
+        my $item = $builder->build_sample_item(
+            {
+                homebranch    => $home->branchcode,
+                holdingbranch => $holding->branchcode,
+                itype         => $itemtype->itemtype,
+            }
+        );
+        $item->holdingbranch(undef)->store unless $holding_library_set;
+
+        my $plugin = t::lib::Mocks::Rapido->new( { library => $home, category => $category, itemtype => $itemtype } );
+
+        my $ill_request = $builder->build_object(
+            {
+                class => 'Koha::ILL::Requests',
+                value => {
+                    borrowernumber => $patron->borrowernumber,
+                    biblio_id      => $item->biblionumber,
+                    branchcode     => $home->branchcode,
+                    backend        => 'RapidoILL',
+                    status         => 'O_ITEM_REQUESTED',
+                    due_date       => undef,
+                }
+            }
+        );
+        my $action = $builder->build_object(
+            {
+                class => 'RapidoILL::CircActions',
+                value => {
+                    lastCircState => $state,
+                    illrequest_id => $ill_request->id,
+                    pod           => t::lib::Mocks::Rapido::POD,
+                    itemId        => $item->itemnumber,
+                    itemBarcode   => $item->barcode,
+                }
+            }
+        );
+
+        # Same userenv as 'use Koha::Script -cron'
+        C4::Context->set_userenv( undef, undef, undef, 'CRON', 'CRON', undef, undef, undef, undef, undef );
+
+        RapidoILL::ActionHandler::Lender->new( { pod => t::lib::Mocks::Rapido::POD, plugin => $plugin } )
+            ->handle_from_action($action);
+
+        my $expected = $holding_library_set ? $holding->branchcode : $home->branchcode;
+
+        $item->discard_changes;
+        ok( $item->checkout, 'Item is checked out' );
+        is( $item->holdingbranch,           $expected, 'Item holding library is set' );
+        is( $item->checkout->branchcode,    $expected, 'Checkout library is set' );
+        is( C4::Context->userenv->{branch}, undef,     'Session library is restored' );
+    };
+
+    foreach my $case (
+        [ 'ITEM_RECEIVED',   1, 'ITEM_RECEIVED' ],
+        [ 'ITEM_IN_TRANSIT', 1, 'ITEM_IN_TRANSIT' ],
+        [ 'ITEM_RECEIVED',   0, 'home library is used if the item has no holding library' ],
+        )
+    {
+        my ( $state, $holding_library_set, $name ) = @{$case};
+
+        subtest $name => sub {
+            plan tests => 4;
+
+            $schema->storage->txn_begin;
+            $run->( $state, $holding_library_set );
+            $schema->storage->txn_rollback;
+        };
+    }
 };

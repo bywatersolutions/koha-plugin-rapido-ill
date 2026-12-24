@@ -2270,6 +2270,11 @@ across different Koha versions.
 
 Wrapper for I<C4::Circulation::AddIssue>.
 
+AddIssue sets the item's holding library and the checkout library from the
+session library. Cronjobs and daemons don't have one, which would leave both
+empty, so in that case the item's current holding library is used, or its home
+library if it has none.
+
 Parameters:
 
 =over
@@ -2286,6 +2291,17 @@ sub add_issue {
     my ( $self, $params ) = @_;
 
     $self->validate_params( { required => [qw(barcode patron)], params => $params } );
+
+    my $userenv = C4::Context->userenv // C4::Context->set_userenv();
+    my $branch  = $userenv->{branch};
+
+    unless ($branch) {
+        my $item = Koha::Items->find( { barcode => $params->{barcode} } );
+        $branch = $item->holdingbranch // $item->homebranch if $item;
+    }
+
+    # Restored on scope exit, even if AddIssue dies
+    local $userenv->{branch} = $branch;
 
     return AddIssue( $params->{patron}, $params->{barcode} );
 }
